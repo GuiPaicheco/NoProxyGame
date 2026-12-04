@@ -1,22 +1,38 @@
 <!doctype html>
 <html lang="pt-BR">
-  <meta charset="utf-8" /><meta
-    name="viewport"
-    content="width=device-width,initial-scale=1"
-  /><title>Última Estação</title
-  ><link rel="stylesheet" href="./style.css" />
-  <main>
-    <canvas
-      width="960"
-      height="540"
-      aria-label="Plataforma da estação"
-    ></canvas>
-    <section id="panel"></section>
-    <aside id="hud"></aside>
-  </main>
-  <footer>
-    <span>J1 · WASD + E</span><span>J2 · Setas + Enter</span
-    ><span>Manete · Analógico + A</span><span>Esc / Start · Pausa</span>
-  </footer>
-  <script type="module" src="./game.ts"></script>
+  <head>
+    <meta charset="utf-8" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1, viewport-fit=cover"
+    />
+    <meta name="theme-color" content="#110f21" />
+    <title>Última Estação</title>
+    <link rel="stylesheet" href="./style.css" />
+  </head>
+  <body>
+    <main>
+      <canvas
+        id="world"
+        width="960"
+        height="540"
+        aria-label="Estação das almas"
+      ></canvas>
+      <section id="panel" aria-labelledby="menuTitle"></section>
+      <aside id="hud"></aside>
+      <div class="tools">
+        <button id="music" title="Alternar som (M)">♫　Som ligado</button
+        ><button id="screen" title="Alternar tela cheia (F)">
+          ⛶　Tela cheia
+        </button>
+      </div>
+      <footer>
+        <span><b>J1</b> WASD + E</span><span><b>J2</b> Setas + Enter</span
+        ><span id="devices">Manetes · pressione A para entrar</span
+        ><span>Esc / Start · Pausa</span>
+      </footer>
+      <div role="status" id="notice"></div>
+    </main>
+    <script type="module" src="./game.ts"></script>
+  </body>
 </html>

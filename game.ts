@@ -1,4 +1,14 @@
-import { g, rect, station, person } from "./art";
+import { chapters, opening, finale } from "./story";
+import { rituals, onRune, drawRunes } from "./runes";
+import {
+  patternAt,
+  touches,
+  patternFrame,
+  drawFighterStatus,
+  drawArenaBorder,
+} from "./combat";
+import { sound, toggleMusic, updateMusic } from "./sound";
+import { g, rect, station, person, portrait, arena, keepsake } from "./art";
 type Mode = "história" | "coop" | "versus";
 type Command = [string, () => void];
 const panel = document.querySelector<HTMLElement>("#panel")!,
@@ -22,31 +32,28 @@ let mode: Mode = "história",
 let elapsed = 0,
   time = 0,
   seed = 0,
-  resumePanel = "",
+  resumeNodes: ChildNode[] = [],
+  resumeFocus = 0,
+  resumeView = "",
   resumeOwner = -1,
   focus = 0,
   commands: Command[] = [],
-  saved: Command[] = [],
-  audio: AudioContext | undefined;
+  saved: Command[] = [];
 let record = 0;
 try {
   record = Number(localStorage.getItem("estacao.recorde")) || 0;
 } catch {}
-const players = [0, 1].map(() => ({ x: 0, y: 0, hp: 4, shield: 0, revive: 0 }));
+const players = [0, 1].map(() => ({
+  x: 0,
+  y: 0,
+  hp: 4,
+  shield: 0,
+  revive: 0,
+  stride: 0,
+  facing: 1,
+}));
 function tone(f: number) {
-  try {
-    audio ??= new AudioContext();
-    void audio.resume();
-    const o = audio.createOscillator(),
-      v = audio.createGain();
-    o.frequency.value = f;
-    v.gain.setValueAtTime(0.045, audio.currentTime);
-    v.gain.exponentialRampToValueAtTime(0.001, audio.currentTime + 0.13);
-    o.connect(v);
-    v.connect(audio.destination);
-    o.start();
-    o.stop(audio.currentTime + 0.14);
-  } catch {}
+  sound(f);
 }
 function select(n: number) {
   focus = (n + commands.length) % commands.length;
@@ -60,9 +67,22 @@ function menu(
   who = -1,
 ) {
   owner = who;
+  const titleView = scene === "menu" && !paused;
+  document.querySelector("main")!.dataset.view = titleView
+    ? "title"
+    : "dialogue";
   commands = options;
   panel.replaceChildren();
   hud.textContent = "";
+  if (!titleView && !paused) {
+    const cast = ["Luz", "Nico", "Sarga", "Eto", "Aren", "Sana"];
+    const named = cast.findIndex((name) => tag.includes(name));
+    const speaker = named >= 0 ? named : scene === "briefing" ? 0 : 2 + area;
+    const face = portrait(speaker);
+    face.className = "portrait";
+    face.setAttribute("aria-hidden", "true");
+    panel.append(face);
+  }
   for (const [el, txt] of [
     ["small", tag],
     ["h1", title],
@@ -70,20 +90,30 @@ function menu(
   ]) {
     const e = document.createElement(el);
     e.textContent = txt;
+    if (el === "h1") e.id = "menuTitle";
     panel.append(e);
   }
+  const choices = document.createElement("div");
+  choices.className = "choices";
+  panel.append(choices);
   for (const [label, act] of options) {
     const b = document.createElement("button");
     b.textContent = label;
+    b.setAttribute("aria-label", label);
+    const index = choices.childElementCount;
+    b.onfocus = () => {
+      focus = index;
+    };
     b.onclick = () => {
       tone(350);
       act();
     };
-    panel.append(b);
+    choices.append(b);
   }
   select(0);
 }
 function close() {
+  document.querySelector("main")!.dataset.view = "game";
   panel.replaceChildren();
   commands = [];
   owner = -1;
@@ -95,7 +125,7 @@ function home() {
   menu(
     "NO PROXY GAME  /  RPG LOCAL",
     "Última Estação",
-    "O último trem chegou vazio. Quem chamou vocês pelo nome?",
+    "Duas almas renascidas. Sete minutos para trazer alguém de volta.",
     [
       ["História", () => start("história")],
       ["Infinito", infinite],
@@ -114,106 +144,158 @@ function infinite() {
     ],
   );
 }
+
+const memories = new Set<number>();
+let lastAction = "";
+
+function storyMemoryName(chapter: number) {
+  return chapters[chapter].keepsake;
+}
+
 function start(m: Mode) {
   mode = m;
   wave = 1;
   area = 0;
   clue = false;
   joke = false;
+  memories.clear();
+  scene = "briefing";
   seed = Math.floor(Math.random() * 99999);
   menu(
-    "DOIS JOGADORES",
-    m === "história" ? "O trem das 23h17" : "Prontos?",
+    m === "história" ? "PRÓLOGO · UMA SEGUNDA VIDA" : "DOIS JOGADORES",
+    m === "história" ? "Sete minutos" : "Prontos?",
     m === "história"
-      ? "Luz reconhece a voz do alto-falante. É a dela, dez anos mais velha. “Fechem a plataforma. Desta vez, por favor.”"
-      : "Desviem das faixas depois do aviso luminoso. No coop, fiquem perto do parceiro caído para reanimá-lo.",
+      ? opening
+      : m === "coop"
+        ? "Sigam o brilho que avisa onde o próximo golpe vai cair. Se alguém cair, o parceiro pode chegar perto e ficar ao lado dele para reanimá-lo."
+        : "Cada lado recebe os mesmos ataques. Sobrevive quem ler melhor os sinais. Uma queda simultânea dá empate.",
     [
       [
         "Embarcar",
         () => {
-          players.forEach((p) => (p.hp = 4));
+          players.forEach((p) =>
+            Object.assign(p, { hp: 4, shield: 0, revive: 0 }),
+          );
           if (m === "história") explore();
           else battle();
         },
       ],
-      ["Voltar", home],
+      ["Voltar", m === "história" ? home : infinite],
     ],
   );
 }
+
 function explore() {
-  scene = "explore";
-  close();
   players.forEach((p, i) =>
     Object.assign(p, { x: 110 + i * 38, y: 415, shield: 0, revive: 0 }),
   );
+  returnToField();
 }
+
+function returnToField() {
+  scene = "explore";
+  close();
+}
+
+function inspectMemory(chapter: number) {
+  const { memory, keepsake } = chapters[chapter];
+  scene = "dialogue";
+  memories.add(chapter);
+  menu(keepsake, memory.title, memory.text, [
+    ["Voltar à plataforma", returnToField],
+  ]);
+}
+
 function interact(i: number) {
   const p = players[i];
+  if (Math.hypot(p.x - 325, p.y - 430) <= 70) {
+    inspectMemory(area);
+    return;
+  }
   if (Math.hypot(p.x - 660, p.y - 415) > 72) return;
-  const theories = [
-    "A catraca me julgou indigno. Se eu comprar meia passagem, ela julga só metade de mim?",
-    "Todos os atrasos têm sete minutos. O relógio deve estar cobrando almoço retroativo.",
-    "Se o trem nunca parte, tecnicamente já chegamos. Exijo minhas férias.",
-  ];
-  menu(
-    names[i] + " · " + places[area],
-    "Uma teoria",
-    theories[area] + "\n" + names[1 - i] + ", o que você acha?",
+  scene = "dialogue";
+  const chapter = chapters[area];
+  menu(chapter.arrival.speaker, chapter.arrival.title, chapter.arrival.text, [
     [
-      ["Pedir uma explicação", () => answer(false)],
-      ["Entrar na teoria", () => answer(true)],
+      "Ouvir a conversa",
+      () => {
+        menu(
+          names[i] + " · RESPOSTA DE " + names[1 - i],
+          "Uma teoria",
+          chapter.theories[i],
+          [
+            ["Pedir uma explicação", () => answer(false)],
+            ["Entrar na teoria", () => answer(true)],
+          ],
+          1 - i,
+        );
+      },
     ],
-    1 - i,
-  );
+  ]);
 }
+
 function answer(play: boolean) {
   if (area === 0) joke = play;
-  const replies = [
-    play
-      ? "“Qual metade vai viajar?” O bilheteiro pede que escolham antes de pesar as malas."
-      : "“A máquina lê tinta”, diz o bilheteiro. “Consciência dá muita manutenção.”",
-    play
-      ? "A arquivista abre a folha de ponto do relógio. Sete minutos extras. Todo santo dia."
-      : "A arquivista mostra uma gravação. O vigia sempre atrasa a partida para esperar alguém.",
-    play
-      ? "O vigia carimba as férias. A data de retorno é ontem."
-      : "O vigia desliga o alto-falante. Pela primeira vez a estação fica em silêncio.",
-  ];
-  const details = [
-    "Uma passagem cai no balcão. Alguém riscou o destino e escreveu “voltar para buscar minha irmã”.",
-    "No registro, Luz encontra sua própria assinatura. Foi ela quem pediu ao vigia que esperasse.",
-    "“Prometi esperar vocês”, ele diz. “Se eu soltar o freio, essa noite acaba.”",
-  ];
+  const chapter = chapters[area];
+  const callback =
+    area === 2 && joke
+      ? " “E o bilheteiro ainda vende meias para fantasmas?”, ele pergunta."
+      : "";
   menu(
-    places[area],
-    "Achados e perdidos",
-    replies[area] +
-      " " +
-      details[area] +
-      (area === 2 && joke
-        ? " Ele ainda quer saber qual metade vai embarcar."
-        : ""),
-    area === 0
-      ? [
-          [
-            "Guardar a passagem",
-            () => {
-              clue = true;
-              beginEncounter();
-            },
-          ],
-          ["Deixar no balcão", beginEncounter],
-        ]
-      : [["Seguir", beginEncounter]],
+    chapter.arrival.speaker,
+    "Uma questão razoável",
+    chapter.responses[Number(play)] + callback,
+    [
+      [
+        "Continuar",
+        () => {
+          const actions: Command[] =
+            area === 0
+              ? [
+                  [
+                    "Guardar a passagem",
+                    () => {
+                      clue = true;
+                      startRitual();
+                    },
+                  ],
+                  ["Deixar no balcão", startRitual],
+                ]
+              : [["Seguir", startRitual]];
+          menu(
+            chapter.discovery.speaker,
+            chapter.discovery.title,
+            chapter.discovery.text,
+            actions,
+          );
+        },
+      ],
+    ],
   );
+}
+
+let runeCharge = 0;
+function startRitual() {
+  runeCharge = 0;
+  players.forEach((p, i) =>
+    Object.assign(p, { x: i === 0 ? 382 : 578, y: 434, stride: 0 }),
+  );
+  scene = "ritual";
+  close();
 }
 function beginEncounter() {
   enemy = area === 2 ? 12 : 6;
   round = 0;
   talk = 0;
-  players.forEach((p) => (p.hp = 4));
+  lastAction = [
+    "As pernas de latão travam a passagem.",
+    "O arquivo estremece. A prensa comprime a mesma data entre os dentes.",
+    "O sino guarda a última ordem de Aren. A mão dele está presa ao freio.",
+  ][area];
+  players.forEach((p) => Object.assign(p, { hp: 4, shield: 0, revive: 0 }));
   turn(0);
 }
+
 function turn(i: number) {
   scene = "turn";
   const actions: Command[] = [
@@ -224,30 +306,55 @@ function turn(i: number) {
   if (area === 2 && clue && round >= 1)
     actions.push(["Mostrar passagem", () => ending(true)]);
   menu(
-    names[i] + " · ESCOLHA UMA AÇÃO",
-    ["Catraca fiscal", "Relógio de ponto", "O vigia"][area],
+    names[i] + " · J" + (i + 1) + " ESCOLHE",
+    chapters[area].enemy,
     "Resistência " +
       enemy +
       " · Rodada " +
       (round + 1) +
-      (area === 2 && round >= 1 ? " · Última chamada" : ""),
+      (area === 2 && round >= 1 ? " · Última chamada" : "") +
+      "\n" +
+      lastAction,
     actions,
     i,
   );
 }
-function act(i: number, a: string) {
-  if (a === "hit") enemy -= 2;
-  if (a === "guard") players[1 - i].shield = 3;
-  if (a === "talk") {
+
+function act(i: number, action: string) {
+  const chapter = chapters[area];
+  if (action === "hit") {
+    tone(210);
+    enemy = Math.max(0, enemy - 2);
+    lastAction = chapter.actions[i];
+  } else if (action === "guard") {
+    players[1 - i].shield = 4;
+    lastAction =
+      names[i] +
+      " traça uma runa na manga de " +
+      names[1 - i] +
+      ". Ela segura os primeiros golpes da próxima onda.";
+  } else {
+    lastAction = chapter.answers[Math.min(talk, chapter.answers.length - 1)];
     talk++;
-    if (area < 2) enemy--;
+    if (area === 2) players[i].hp = Math.min(4, players[i].hp + 1);
+    else enemy = Math.max(0, enemy - 1);
   }
-  if (enemy <= 0 && (area !== 2 || round >= 2)) {
-    if (area === 2) ending(false);
-    else {
-      area++;
-      explore();
-    }
+  if (area < 2 && (enemy <= 0 || talk >= 3)) {
+    const exit = chapter.transition;
+    scene = "dialogue";
+    menu(exit.speaker, exit.title, lastAction + " " + exit.text, [
+      [
+        "Avançar",
+        () => {
+          area++;
+          explore();
+        },
+      ],
+    ]);
+    return;
+  }
+  if (area === 2 && enemy <= 0) {
+    ending(false);
     return;
   }
   if (i === 0) turn(1);
@@ -256,17 +363,24 @@ function act(i: number, a: string) {
     battle();
   }
 }
+
 function ending(peace: boolean) {
   scene = "end";
-  menu(
-    "FIM DA LINHA",
-    peace ? "Viagem de volta" : "O primeiro trem",
-    peace
-      ? "O vigia reconhece a letra. Luz entrega a passagem à irmã que esperava do outro lado do vidro. Desta vez os três embarcam."
-      : "O freio se parte. Quando amanhece, os dois chegam em casa. Na estação vazia, o vigia continua guardando um lugar junto à janela.",
-    [["Créditos · Última Estação", home]],
-  );
+  const [decision, epilogue] = finale(peace, memories.size);
+  menu(decision.speaker, decision.title, decision.text, [
+    [
+      "Amanhecer",
+      () =>
+        menu(
+          "FIM DA LINHA · " + epilogue.speaker,
+          epilogue.title,
+          epilogue.text,
+          [["Voltar ao início", home]],
+        ),
+    ],
+  ]);
 }
+
 function battle() {
   scene = "battle";
   close();
@@ -311,18 +425,18 @@ function finish() {
 function pause() {
   if (paused) {
     paused = false;
-    panel.innerHTML = resumePanel;
+    panel.replaceChildren(...resumeNodes);
+    document.querySelector("main")!.dataset.view = resumeView;
     commands = saved;
     owner = resumeOwner;
-    panel
-      .querySelectorAll("button")
-      .forEach((b, i) => (b.onclick = commands[i][1]));
-    if (commands.length) select(0);
+    if (commands.length) select(resumeFocus);
     return;
   }
   if (scene === "menu" || scene === "end") return;
   paused = true;
-  resumePanel = panel.innerHTML;
+  resumeNodes = Array.from(panel.childNodes);
+  resumeView = document.querySelector("main")!.dataset.view || "game";
+  resumeFocus = focus;
   saved = commands;
   resumeOwner = owner;
   menu(
@@ -342,6 +456,8 @@ function press(i: number, k: string) {
   }
   if (owner >= 0 && i !== owner) return;
   if (commands.length) {
+    if (k === "left") select(focus - 1);
+    if (k === "right") select(focus + 1);
     if (k === "up") select(focus - 1);
     if (k === "down") select(focus + 1);
     if (k === "ok") panel.querySelectorAll("button")[focus]?.click();
@@ -352,6 +468,16 @@ const map = [
   ["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Enter"],
 ];
 onkeydown = (e) => {
+  if (e.ctrlKey || e.altKey || e.metaKey) return;
+  if (e.code === "KeyF" && !e.repeat) {
+    void toggleScreen();
+    return;
+  }
+  if (e.code === "KeyM" && !e.repeat) {
+    toggleMusic();
+    return;
+  }
+  if (e.code === "Enter" && document.activeElement?.closest(".tools")) return;
   if (e.code === "Escape" && !e.repeat) pause();
   map.forEach((m, i) => {
     const n = m.indexOf(e.code);
@@ -366,12 +492,19 @@ onblur = () => {
   keys.clear();
   if (!paused) pause();
 };
+function readPads(): (Gamepad | null)[] {
+  try {
+    return navigator.getGamepads?.() ?? [];
+  } catch {
+    return [];
+  }
+}
 function inputs() {
   const moves = map.map((m) => [
     Number(keys.has(m[3])) - Number(keys.has(m[2])),
     Number(keys.has(m[1])) - Number(keys.has(m[0])),
   ]);
-  const all = navigator.getGamepads?.() ?? [];
+  const all = readPads();
   pads.forEach((id, i) => {
     if (id !== null && !all[id]) {
       pads[i] = null;
@@ -398,122 +531,235 @@ function inputs() {
     y = Math.abs(y) > 0.2 ? y : 0;
     moves[i][0] += x + Number(!!b[15]) - Number(!!b[14]);
     moves[i][1] += y + Number(!!b[13]) - Number(!!b[12]);
-    b[16] = y < -0.6;
-    b[17] = y > 0.6;
+    b[22] = x < -0.6;
+    b[23] = x > 0.6;
+    b[20] = y < -0.6;
+    b[21] = y > 0.6;
     for (const [n, k] of [
       [0, "ok"],
       [9, "pause"],
       [12, "up"],
       [13, "down"],
-      [16, "up"],
-      [17, "down"],
+      [14, "left"],
+      [15, "right"],
+      [22, "left"],
+      [23, "right"],
+      [20, "up"],
+      [21, "down"],
     ] as const)
       if (b[n] && !old[n]) press(i, k);
   }
+  const devices = document.getElementById("devices")!;
+  const status = pads.some((id) => id !== null)
+    ? pads
+        .map(
+          (id, i) =>
+            "J" + (i + 1) + " · " + (id === null ? "teclado" : "manete"),
+        )
+        .join("   ")
+    : "Manetes · pressione A para entrar";
+  if (devices.textContent !== status) devices.textContent = status;
   return moves;
+}
+function fieldLabel(x: number, y: number, text: string) {
+  g.save();
+  g.font = "bold 13px monospace";
+  g.textAlign = "center";
+  const w = g.measureText(text).width + 14;
+  rect(x - w / 2, y - 14, w, 20, "#171124dd");
+  g.fillStyle = "#ffdfa9";
+  g.fillText(text, x, y);
+  g.restore();
 }
 function frame(dt: number) {
   const moves = inputs();
   if (!paused) time += dt;
-  station(time, area);
-  if (paused) return;
-  if (scene !== "battle" && scene !== "explore") return;
-  const duel = scene === "battle" && mode === "versus";
-  players.forEach((p, i) => {
-    if (p.hp <= 0) return;
-    const [x, y] = moves[i],
-      len = Math.max(1, Math.hypot(x, y));
-    p.x = Math.max(
-      14 + (duel ? 480 * i : 0),
-      Math.min(duel ? 466 + 480 * i : 946, p.x + (x / len) * 225 * dt),
-    );
-    p.y = Math.max(
-      scene === "battle" ? 225 : 374,
-      Math.min(520, p.y + (y / len) * 225 * dt),
-    );
-    p.shield = Math.max(0, p.shield - dt);
-  });
-  if (scene === "explore") {
-    person(660, 415, 2);
-    hud.textContent = places[area] + " · Aproxime-se do atendente e confirme";
-  } else {
-    elapsed += dt;
-    const level = mode === "história" ? area + round : Math.min(10, wave);
-    const beat = Math.max(1.2, 2.5 - level * 0.1),
-      step = Math.floor(elapsed / beat),
-      phase = elapsed % beat;
-    const rand = (n: number) => {
-      const z = Math.sin(n * 17.17 + seed + wave * 23) * 43758;
-      return z - Math.floor(z);
-    };
-    for (let j = 0; j < (level >= 4 ? 2 : 1); j++) {
-      const horizontal = (step + j) % 2 === 0;
-      for (let side = 0; side < (duel ? 2 : 1); side++) {
-        const w = duel ? 480 : 960,
-          ox = side * w;
-        const x = horizontal ? ox : ox + rand(step * 3 + j) * (w - 86),
-          y = horizontal ? 225 + rand(step * 3 + j + 1) * 240 : 218;
-        const width = horizontal ? w : 86,
-          height = horizontal ? 48 : 322,
-          live = phase > 0.81;
-        rect(x, y, width, height, live ? "#ff915dde" : "#f9d68844");
-        rect(x, y, width, 3, live ? "#fff2bb" : "#ffc978");
-        for (const p of players)
-          if (
-            live &&
-            p.hp > 0 &&
-            p.shield <= 0 &&
-            p.x > x - 4 &&
-            p.x < x + width + 4 &&
-            p.y > y - 4 &&
-            p.y < y + height + 4
-          ) {
-            p.hp--;
-            p.shield = 1.8;
-            tone(100);
-          }
-      }
-    }
-    if (duel) rect(478, 218, 4, 322, "#ffe2bc");
+  if (scene === "menu") return;
+  const duel = mode === "versus";
+  const inBattle = scene === "battle";
+  const inStory = mode === "história";
+  const chapter = inStory ? area : Math.floor((wave - 1) / 3) % 3;
+  const secondPhase = inStory ? area === 2 && round >= 2 : wave >= 7;
+  const world = document.getElementById("world")!;
+  const backdrop = inBattle || scene === "turn" ? "arena" : "hall-" + area;
+  if (world.dataset.backdrop !== backdrop) world.dataset.backdrop = backdrop;
+  if (inBattle || scene === "turn") arena(time, chapter, secondPhase);
+  else station(time, area);
+  const exploring =
+    scene === "explore" || scene === "dialogue" || scene === "ritual";
+  if (!inBattle && !exploring) return;
+  const running = !paused && commands.length === 0;
+  if (running) {
     players.forEach((p, i) => {
-      if (p.hp > 0 || duel) return;
-      const q = players[1 - i];
-      p.revive =
-        q.hp > 0 && Math.hypot(p.x - q.x, p.y - q.y) < 48 ? p.revive + dt : 0;
-      if (p.revive >= 1) {
-        p.hp = 2;
-        p.shield = 2;
-        p.revive = 0;
-      }
+      if (p.hp <= 0) return;
+      const [dx, dy] = moves[i];
+      p.stride = dx || dy ? p.stride + dt * 11 : 0;
+      if (Math.abs(dx) > 0.15) p.facing = Math.sign(dx);
+      const scale = (225 * dt) / Math.max(1, Math.hypot(dx, dy));
+      const separate = inBattle && duel;
+      p.x = Math.max(
+        (separate ? i * 480 : 0) + 14,
+        Math.min(separate ? (i + 1) * 480 - 14 : 946, p.x + dx * scale),
+      );
+      p.y = Math.max(
+        inBattle ? 227 : 374,
+        Math.min(inBattle ? 508 : 518, p.y + dy * scale),
+      );
+      p.shield = Math.max(0, p.shield - dt);
     });
-    hud.textContent =
-      (mode === "história" ? "Rodada " + round : "Onda " + wave) +
-      "    Luz ♥ " +
-      players[0].hp +
-      "    Nico ♥ " +
-      players[1].hp;
-    if (
-      players.every((p) => p.hp <= 0) ||
-      (duel && players.some((p) => p.hp <= 0))
-    ) {
-      finish();
-      return;
-    }
-    if (elapsed >= beat * 5) {
-      if (mode === "história") {
-        players.forEach((p) => (p.hp = Math.max(1, p.hp)));
-        turn(0);
+  }
+  if (scene === "ritual") {
+    const ritual = rituals[area];
+    drawRunes(area, players, runeCharge, time);
+    if (running) {
+      const together = players.every((p, i) => onRune(p, ritual.marks[i]));
+      runeCharge = together ? runeCharge + dt : 0;
+      hud.textContent =
+        ritual.title + " · " + (together ? "Afinando o selo…" : ritual.hint);
+      if (runeCharge >= 0.85) {
+        tone(740);
+        beginEncounter();
         return;
       }
-      wave++;
-      elapsed = 0;
-      tone(580);
+    }
+  } else if (exploring) {
+    const itemX = 325,
+      itemY = 430;
+    keepsake(itemX, itemY, area, time);
+    if (running) {
+      fieldLabel(itemX, itemY - 45, "Examinar");
+      fieldLabel(660, 331, ["Sarga", "Eto", "Aren"][area]);
+    }
+    person(660, 415, 2 + area);
+    if (running) {
+      const nearItem = players.some(
+        (p) => Math.hypot(p.x - itemX, p.y - itemY) <= 70,
+      );
+      const nearNPC = players.some(
+        (p) => Math.hypot(p.x - 660, p.y - 415) <= 72,
+      );
+      const hint = nearNPC
+        ? "Conversar"
+        : nearItem
+          ? "Examinar · " + storyMemoryName(area)
+          : "Explore a plataforma";
+      hud.textContent =
+        places[area] +
+        " · " +
+        hint +
+        (nearNPC || nearItem ? "  [ A / E / Enter ]" : "");
+    }
+  } else {
+    if (running) elapsed += dt;
+    const level = inStory ? 1 + area + round : wave;
+    const width = duel ? 480 : 960;
+    const sequence = patternAt(
+      seed + (inStory ? round : wave) * 67,
+      level,
+      chapter,
+      elapsed,
+      width,
+      secondPhase,
+    );
+    drawArenaBorder(duel);
+    patternFrame(sequence, width, duel);
+    if (running) {
+      if (sequence.stage === "active" && !sequence.completed) {
+        for (const [i, p] of players.entries()) {
+          const x = p.x - (duel ? i * 480 : 0);
+          if (
+            p.hp > 0 &&
+            p.shield <= 0 &&
+            sequence.shapes.some((s) => touches(s, x, p.y))
+          ) {
+            p.hp--;
+            p.shield = 1.65;
+            tone(112);
+          }
+        }
+      }
+      players.forEach((p, i) => {
+        if (duel || p.hp > 0) return;
+        const q = players[1 - i];
+        p.revive =
+          q.hp > 0 && Math.hypot(p.x - q.x, p.y - q.y) < 48 ? p.revive + dt : 0;
+        if (p.revive >= 1) {
+          p.hp = 2;
+          p.shield = 2;
+          p.revive = 0;
+          tone(550);
+        }
+      });
+      const health = players
+        .map(
+          (p, i) =>
+            names[i] +
+            " " +
+            "◆".repeat(Math.max(0, p.hp)) +
+            "◇".repeat(Math.max(0, 4 - p.hp)),
+        )
+        .join("   ");
+      hud.textContent =
+        (inStory ? "Rodada " + round : "Onda " + wave) +
+        "  ·  " +
+        sequence.label +
+        "\n" +
+        health +
+        (!duel && players.some((p) => p.hp <= 0)
+          ? "  ·  Aproxime-se para reanimar"
+          : "");
+      if (
+        players.every((p) => p.hp <= 0) ||
+        (duel && players.some((p) => p.hp <= 0))
+      ) {
+        finish();
+        return;
+      }
+      if (sequence.completed) {
+        if (inStory) {
+          players.forEach((p) => (p.hp = Math.max(1, p.hp)));
+          turn(0);
+          return;
+        }
+        wave++;
+        elapsed = 0;
+        tone(580);
+      }
     }
   }
-  players.forEach((p, i) => person(p.x, p.y, i, p.hp <= 0));
+  players.forEach((p, i) => {
+    person(p.x, p.y, i, p.hp <= 0, p.stride, p.facing);
+    if (inBattle) drawFighterStatus(p, i, time);
+  });
 }
+const screenButton = document.querySelector<HTMLButtonElement>("#screen")!;
+async function toggleScreen() {
+  try {
+    if (document.fullscreenElement) await document.exitFullscreen();
+    else await document.documentElement.requestFullscreen();
+  } catch {
+    const note = document.getElementById("notice")!;
+    note.textContent = "Use F11 para alternar a tela cheia neste navegador.";
+    setTimeout(() => (note.textContent = ""), 3500);
+  }
+  if (commands.length) select(focus);
+  else screenButton.blur();
+}
+screenButton.onclick = toggleScreen;
+document.addEventListener("fullscreenchange", () => {
+  screenButton.textContent = document.fullscreenElement
+    ? "⛶　Sair da tela cheia"
+    : "⛶　Tela cheia";
+});
+const musicButton = document.querySelector<HTMLButtonElement>("#music")!;
+musicButton.onclick = () => {
+  toggleMusic();
+  if (commands.length) select(focus);
+  else musicButton.blur();
+};
 let last = performance.now();
 function loop(now: number) {
+  updateMusic(scene === "battle", paused);
   frame(Math.min(0.05, (now - last) / 1000));
   last = now;
   requestAnimationFrame(loop);
